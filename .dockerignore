@@ -1,0 +1,12 @@
+.git
+.gitignore
+__pycache__/
+*.pyc
+.venv/
+venv/
+.vendor/
+.pytest_cache/
+data/
+*.log
+.DS_Store
+.claude/

@@ -1,0 +1,16 @@
+services:
+  clock-review:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: clock-order-review:latest
+    container_name: clock-order-review
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      # 生产环境请通过环境变量覆盖密钥
+      FLASK_SECRET_KEY: "${FLASK_SECRET_KEY:-clock-review-demo-secret-change-me}"
+    restart: unless-stopped
+    # 可选：把样例目录挂入容器，便于替换样例而不必重新构建
+    volumes:
+      - ./samples:/app/samples:ro

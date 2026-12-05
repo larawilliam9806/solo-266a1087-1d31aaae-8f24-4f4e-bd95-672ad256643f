@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# 本地依赖目录（沙箱自测用 --target 安装）
+.vendor/
+vendor/
+
+# 运行数据与日志
+data/
+*.log
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
+.claude/

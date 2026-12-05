@@ -1,0 +1,15 @@
+{
+  "name": "补交探测样例（非法）：空偏差区间",
+  "probes": [
+    {
+      "id": "probe-self-empty-interval",
+      "src_host": "gateway-01",
+      "dst_host": "billing-04",
+      "t_req_send_src": 1730000050000,
+      "t_req_recv_dst": 1730000050100,
+      "t_resp_send_dst": 1730000050300,
+      "t_resp_recv_src": 1730000050150,
+      "note": "区间下界大于上界的非法探测"
+    }
+  ]
+}

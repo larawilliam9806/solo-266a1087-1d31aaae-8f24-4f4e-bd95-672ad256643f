@@ -1,0 +1,78 @@
+{
+  "name": "GSB 复盘样例：网关重试与下游断连（跨主机多跳探测）",
+  "description": "网关 gateway-01 的重试日志与下游 downstream-02 的断连日志来自不同主机；两台主机之间没有直连探测，需经 mesh-relay-03 的两跳探测推算时间差。建议默认核对 evt-gw-retry-01（A）与 evt-ds-disconnect-01（B）。",
+  "time_unit": "millisecond",
+  "clock_offset_model": "每台主机在本次复盘内偏差固定，local_ms = true_ms + offset",
+  "events": [
+    {
+      "id": "evt-gw-timeout-01",
+      "host": "gateway-01",
+      "ts_ms": 1730000013120,
+      "type": "gateway_timeout",
+      "message": "调用 payment-svc /pay 响应超时（timeout=800ms），开始重试",
+      "level": "warning"
+    },
+    {
+      "id": "evt-ds-disconnect-01",
+      "host": "downstream-02",
+      "ts_ms": 1730000014250,
+      "type": "downstream_disconnect",
+      "message": "与 gateway-01 的 TCP 连接被对端重置（RST），连接池摘除 10.20.0.8:8080",
+      "level": "critical"
+    },
+    {
+      "id": "evt-relay-pool-01",
+      "host": "mesh-relay-03",
+      "ts_ms": 1730000014460,
+      "type": "relay_pool_exhausted",
+      "message": "到 downstream-02 的连接池可用连接数降为 0",
+      "level": "warning"
+    },
+    {
+      "id": "evt-gw-retry-01",
+      "host": "gateway-01",
+      "ts_ms": 1730000015120,
+      "type": "gateway_retry",
+      "message": "POST /api/pay 第 2 次重试（retry_count=2），随后返回 502",
+      "level": "error"
+    },
+    {
+      "id": "evt-ds-reconnect-01",
+      "host": "downstream-02",
+      "ts_ms": 1730000015250,
+      "type": "downstream_reconnect",
+      "message": "支付通道重连成功，重新注册到服务网格",
+      "level": "info"
+    },
+    {
+      "id": "evt-billing-job-01",
+      "host": "billing-04",
+      "ts_ms": 1730000015300,
+      "type": "billing_job_start",
+      "message": "账单对账批处理开始（billing-04 上无任何探测覆盖）",
+      "level": "info"
+    }
+  ],
+  "probes": [
+    {
+      "id": "probe-gw-relay-01",
+      "src_host": "gateway-01",
+      "dst_host": "mesh-relay-03",
+      "t_req_send_src": 1730000010120,
+      "t_req_recv_dst": 1730000009990,
+      "t_resp_send_dst": 1730000009995,
+      "t_resp_recv_src": 1730000010200,
+      "note": "网关到网格中继的往返探测（第一跳）"
+    },
+    {
+      "id": "probe-relay-ds-01",
+      "src_host": "mesh-relay-03",
+      "dst_host": "downstream-02",
+      "t_req_send_src": 1730000019960,
+      "t_req_recv_dst": 1730000020270,
+      "t_resp_send_dst": 1730000020278,
+      "t_resp_recv_src": 1730000020013,
+      "note": "网格中继到下游支付服务的往返探测（第二跳）"
+    }
+  ]
+}

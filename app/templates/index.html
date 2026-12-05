@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>跨主机时钟复盘 · 网关重试 / 下游断连时序核对</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">⏱</div>
+      <div>
+        <h1>跨主机时钟复盘台</h1>
+        <p class="subtitle">网关重试与下游断连日志分属不同主机 · 往返探测约束推算事件先后</p>
+      </div>
+    </div>
+    <div class="topbar-status">
+      <span id="apiHealth" class="chip chip-muted">后端检测中…</span>
+      <span id="workspaceBadge" class="chip chip-muted">未载入数据</span>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- 1. 数据载入 -->
+  <section class="card" id="loadCard">
+    <div class="card-head">
+      <h2>① 载入复盘数据</h2>
+      <p class="card-hint">上传带主机名与本地毫秒时刻的事件日志，以及每条含两端四个时刻的往返探测记录；也可一键载入内置样例。</p>
+    </div>
+    <div class="load-actions">
+      <button class="btn btn-primary" id="loadSampleBtn">📦 一键载入内置样例（多跳）</button>
+      <button class="btn btn-ghost" id="reloadSampleBtn" title="重新载入会清空当前工作区与补交批次">重新载入样例</button>
+    </div>
+    <div class="upload-grid" id="dropZone">
+      <label class="file-field">
+        <span class="file-label">事件日志（JSON 数组）</span>
+        <input type="file" id="eventsFile" accept=".json,application/json" />
+        <span class="file-hint">每条：<code>id</code> / <code>host</code> / <code>ts_ms</code> / 可选 <code>type</code> / <code>message</code></span>
+      </label>
+      <label class="file-field">
+        <span class="file-label">往返探测记录（JSON 数组）</span>
+        <input type="file" id="probesFile" accept=".json,application/json" />
+        <span class="file-hint">每条：<code>id</code> / <code>src_host</code> / <code>dst_host</code> 与四个时刻字段</span>
+      </label>
+      <div class="upload-submit">
+        <button class="btn btn-secondary" id="uploadBtn">上传并建立复盘</button>
+        <span class="drop-hint" id="dropHint">也可把 JSON 文件拖到此处（按内容自动识别）</span>
+      </div>
+    </div>
+    <div id="loadMessages" class="message-stack"></div>
+
+    <details class="schema-help">
+      <summary>查看数据格式与推算口径</summary>
+      <div class="schema-body">
+        <p><strong>事件</strong>示例：</p>
+<pre>{
+  "id": "evt-gw-retry-01",
+  "host": "gateway-01",
+  "ts_ms": 1730000015120,
+  "type": "gateway_retry",
+  "message": "POST /pay 第 2 次重试"
+}</pre>
+        <p><strong>探测</strong>四个时刻（<code>src</code> 为请求发出/应答接收端，<code>dst</code> 为请求接收/应答发出端）：</p>
+<pre>{
+  "id": "probe-gw-relay-01",
+  "src_host": "gateway-01",
+  "dst_host": "mesh-relay-03",
+  "t_req_send_src": 173000010120,   // s_a：请求在 src 发出（src 本地钟）
+  "t_req_recv_dst": 173000009990,   // r_b：请求在 dst 收到（dst 本地钟）
+  "t_resp_send_dst": 173000009995,  // s_b：应答在 dst 发出（dst 本地钟）
+  "t_resp_recv_src": 173000010200    // r_a：应答在 src 收到（src 本地钟）
+}</pre>
+        <p>口径：两段单程耗时非负；每台主机在本次复盘内时钟偏差固定。每条探测给出
+          <code>L = s_b − r_a ≤ o_dst − o_src ≤ U = r_b − s_a</code>；
+          多跳探测构成差分约束图，最短路给出偏差差范围，进而得到两事件真实时间差
+          <code>D = T_B − T_A</code> 的区间。区间含 0 即不能判定严格先后；主机间无探测路径即缺证。</p>
+      </div>
+    </details>
+  </section>
+
+  <!-- 2. 数据概览 + 事件/探测表 -->
+  <section class="grid-two">
+    <div class="card">
+      <div class="card-head">
+        <h2>② 事件日志 <span class="count-badge" id="eventCount">0</span></h2>
+        <p class="card-hint">点击行内“设为 A / 设为 B”，或在右侧下拉框选择；可反复核对任意两条。</p>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="eventsTable">
+          <thead>
+            <tr><th>#</th><th>事件 ID</th><th>主机</th><th>本地毫秒时刻</th><th>类型 / 说明</th><th>选择</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>③ 往返探测与时钟约束 <span class="count-badge" id="probeCount">0</span></h2>
+        <p class="card-hint">每条探测推出一个固定偏差区间；多跳路径用于跨主机推算。</p>
+      </div>
+      <div id="graphOverview" class="graph-overview"></div>
+      <div class="table-wrap">
+        <table class="data-table probe-table" id="probesTable">
+          <thead>
+            <tr>
+              <th>探测</th><th>路径</th>
+              <th>请求发出<br><small>src 本地</small></th>
+              <th>请求到达<br><small>dst 本地</small></th>
+              <th>应答发出<br><small>dst 本地</small></th>
+              <th>应答到达<br><small>src 本地</small></th>
+              <th>偏差区间 [L,U]<br><small>ms</small></th><th>状态</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. 核对 -->
+  <section class="card" id="checkCard">
+    <div class="card-head">
+      <h2>④ 选择两条事件核对先后</h2>
+      <p class="card-hint">基于当前有效探测（待校验的补交不计入；校验通过后使用合并记录）推算真实时间差范围。</p>
+    </div>
+    <div class="pair-selector">
+      <div class="pair-field">
+        <label>事件 A（先选的一方，D = T<sub>B</sub> − T<sub>A</sub>）</label>
+        <select id="selectA"></select>
+      </div>
+      <button class="btn btn-icon" id="swapBtn" title="交换 A / B">⇄</button>
+      <div class="pair-field">
+        <label>事件 B</label>
+        <select id="selectB"></select>
+      </div>
+      <button class="btn btn-primary btn-large" id="checkBtn">核对先后</button>
+    </div>
+    <div id="checkResult" class="check-result">
+      <div class="placeholder">尚未核对。选择两条事件后点击“核对先后”。</div>
+    </div>
+    <div id="conflictPanel"></div>
+  </section>
+
+  <!-- 4. 补交校验 -->
+  <section class="card" id="supplementCard">
+    <div class="card-head">
+      <h2>⑤ 补交探测与校验</h2>
+      <p class="card-hint">补交记录先进入“待校验”：期间仍可用原记录核查；校验通过才并入有效记录。若与现有记录矛盾，会列出相互冲突的探测并保留原结论。</p>
+    </div>
+    <div class="supplement-actions">
+      <label class="file-field inline">
+        <span class="file-label">补交探测 JSON</span>
+        <input type="file" id="supplementFile" accept=".json,application/json" />
+      </label>
+      <button class="btn btn-secondary" id="submitSupplementBtn">提交补交探测</button>
+      <span class="divider-v"></span>
+      <button class="btn btn-ghost btn-sm" data-sample="supplement_ok">载入一致补交样例（直连收紧）</button>
+      <button class="btn btn-ghost btn-sm" data-sample="supplement_bad">载入矛盾补交样例（应拦截）</button>
+      <button class="btn btn-ghost btn-sm" data-sample="supplement_invalid">载入非法样例（空区间）</button>
+    </div>
+    <div id="batchList" class="batch-list"></div>
+  </section>
+
+  <!-- 5. 核对历史 -->
+  <section class="card">
+    <div class="card-head">
+      <h2>⑥ 本次复盘的核对记录</h2>
+      <p class="card-hint">同一页面可反复选择不同事件对；最近 20 次核对留存在本页，点击可重新核对。</p>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table history-table" id="historyTable">
+        <thead><tr><th>时间</th><th>事件 A</th><th>事件 B</th><th>结论</th><th>真实差范围 (ms)</th><th>依据</th><th></th></tr></thead>
+        <tbody><tr><td colspan="7" class="empty-cell">暂无核对记录</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <p>时钟复盘台 · Flask + 差分约束（Bellman-Ford / 最短路）· 仅依赖 Flask 标准栈 ·
+      启动：<code>docker compose up --build</code> 后访问 <code>http://localhost:8000</code></p>
+  </footer>
+</main>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

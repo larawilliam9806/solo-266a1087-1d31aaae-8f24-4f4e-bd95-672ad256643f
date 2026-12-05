@@ -1,0 +1,16 @@
+{
+  "name": "补交探测样例（矛盾）：应被校验拦截并列出冲突探测",
+  "description": "该探测声称 o_downstream-02 - o_gateway-01 ∈ [500,600] ms，而原两跳记录给出 [60,180] ms，合并后出现负环。",
+  "probes": [
+    {
+      "id": "probe-gw-ds-conflict",
+      "src_host": "gateway-01",
+      "dst_host": "downstream-02",
+      "t_req_send_src": 1730000040000,
+      "t_req_recv_dst": 1730000040600,
+      "t_resp_send_dst": 1730000040700,
+      "t_resp_recv_src": 1730000040200,
+      "note": "与原多跳探测推出的偏差范围矛盾（构造的冲突补交）"
+    }
+  ]
+}

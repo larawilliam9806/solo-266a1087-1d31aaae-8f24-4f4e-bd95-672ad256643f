@@ -1,0 +1,16 @@
+{
+  "name": "补交探测样例（一致）：网关与下游直连",
+  "description": "校验通过后与原两跳记录合并，E01/E02 时间差范围将收紧到约 [-1010,-988] ms。",
+  "probes": [
+    {
+      "id": "probe-gw-ds-direct-ok",
+      "src_host": "gateway-01",
+      "dst_host": "downstream-02",
+      "t_req_send_src": 1730000030120,
+      "t_req_recv_dst": 1730000030260,
+      "t_resp_send_dst": 1730000030270,
+      "t_resp_recv_src": 1730000030152,
+      "note": "值班员补交的 gateway-01<->downstream-02 直连探测（紧区间）"
+    }
+  ]
+}
