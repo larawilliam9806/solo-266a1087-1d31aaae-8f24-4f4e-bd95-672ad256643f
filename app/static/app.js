@@ -386,9 +386,12 @@ function renderCheckResponse(resp) {
       当前页面主结论已按校验通过的合并记录计算；原两跳结论为 ${fmtRange(resp.base_result.true_diff_range)}。
     </div>`;
   } else if (resp.pending_batches && resp.pending_batches.length) {
+    const verifying = resp.pending_batches.some((b) => b.status === "verifying");
     conflictHtml = `<div class="anchor-box">
-      <div class="anchor-title">⏳ 有 ${resp.pending_batches.length} 个补交批次待校验</div>
-      当前结论依据<strong>原记录（及已通过的补交）</strong>计算；待校验补交未参与推算。
+      <div class="anchor-title">${verifying ? "⏳ 有补交批次正在校验" : "⏳ 有补交批次待校验"}（${resp.pending_batches.length} 个）</div>
+      本次核对的结论依据<strong>${resp.using === "merged" ? "已通过的合并记录" : "原记录（及已通过的补交）"}</strong>计算，
+      依据的探测集合与批次状态均为同一快照（r${resp.snapshot ? resp.snapshot.revision : "?"}）；
+      待校验补交未参与推算。
     </div>`;
   }
   $("#conflictPanel").innerHTML = conflictHtml;
@@ -407,6 +410,7 @@ function pushHistory(resp) {
     status: r.status,
     range: r.true_diff_range ? fmtRange(r.true_diff_range) : "—",
     using: resp.using,
+    revision: resp.snapshot ? resp.snapshot.revision : null,
   });
   state.history = state.history.slice(0, 20);
   renderHistory();
@@ -415,7 +419,7 @@ function pushHistory(resp) {
 function renderHistory() {
   const tbody = $("#historyTable tbody");
   if (!state.history.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">暂无核对记录</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">暂无核对记录</td></tr>`;
     return;
   }
   tbody.innerHTML = state.history.map((h, i) => {
@@ -427,6 +431,7 @@ function renderHistory() {
       <td class="h-verdict ${meta.hist}">${meta.icon} ${esc(meta.short)}</td>
       <td class="mono-cell">${esc(h.range)}</td>
       <td>${h.using === "merged" ? '<span class="status-pill status-sup">合并记录</span>' : '<span class="status-pill status-ok">原记录</span>'}</td>
+      <td class="mono-cell">${h.revision === null || h.revision === undefined ? "—" : "r" + h.revision}</td>
       <td><button class="btn btn-ghost btn-tiny" data-recheck="${i}">重新核对</button></td>
     </tr>`;
   }).join("");
@@ -443,7 +448,9 @@ function renderBatches() {
   box.innerHTML = batches.map((b) => {
     const statusMap = {
       pending: ['<span class="status-pill status-bad" style="background:var(--amber-soft);color:var(--amber)">⏳ 待校验</span>',
-        `<div class="verdict-inline pending">补交已提交，<strong>校验期间核对仍使用原记录</strong>；点击“执行校验”进行结构与全局一致性检查。</div>`],
+        `<div class="verdict-inline pending">补交已提交但尚未校验，<strong>核对无需等待，仍用已生效的探测</strong>；点击“执行校验”进行结构与全局一致性检查。</div>`],
+      verifying: ['<span class="status-pill status-bad" style="background:var(--amber-soft);color:var(--amber)"><span class="spinner" style="border-color:#b4530955;border-top-color:#b45309"></span> 校验中</span>',
+        `<div class="verdict-inline pending">校验正在后台执行（${esc(b.verifying_since || "刚刚")} 开始），本批次<strong>尚未并入</strong>；核对无需等待，仍用已生效的探测。</div>`],
       verified: ['<span class="status-pill status-ok">✓ 校验通过 · 已合并</span>',
         `<div class="verdict-inline ok">${esc(b.verification?.message || "校验通过，已合并")}（合并后共 ${b.verification?.merged_probe_count ?? b.probe_count} 条探测）</div>`],
       rejected: ['<span class="status-pill status-bad">✗ 校验未通过 · 未合并</span>',
@@ -458,7 +465,8 @@ function renderBatches() {
         <span class="batch-time">提交于 ${esc(b.created_at)}${b.verified_at ? " ｜ 校验于 " + esc(b.verified_at) : ""}</span>
         <span class="batch-actions">
           ${b.status === "pending" ? `<button class="btn btn-primary btn-sm" data-verify="${esc(b.id)}">执行校验</button>` : ""}
-          <button class="btn btn-danger-ghost btn-sm" data-discard="${esc(b.id)}">丢弃</button>
+          ${b.status === "verifying" ? `<button class="btn btn-primary btn-sm" disabled>校验中…</button>` : ""}
+          ${b.status !== "verifying" ? `<button class="btn btn-danger-ghost btn-sm" data-discard="${esc(b.id)}">丢弃</button>` : ""}
         </span>
       </div>
       <div class="batch-body">

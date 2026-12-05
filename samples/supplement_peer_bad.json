@@ -1,0 +1,16 @@
+{
+  "name": "补交探测样例（互斥第二批次）：单独可行、与第一批合起来矛盾",
+  "description": "该探测声称 o_downstream-02 - o_gateway-01 ∈ [150,170] ms；单独与原两跳记录 [60,180] 一致，但与 supplement_ok 的 [118,140] 无交集。两批同时校验时只并入先完成的一批。",
+  "probes": [
+    {
+      "id": "probe-gw-ds-peer-conflict",
+      "src_host": "gateway-01",
+      "dst_host": "downstream-02",
+      "t_req_send_src": 1730000070000,
+      "t_req_recv_dst": 1730000070170,
+      "t_resp_send_dst": 1730000070310,
+      "t_resp_recv_src": 1730000070160,
+      "note": "单独与主样例一致，但与 probe-gw-ds-direct-ok 的 [118,140] 互斥"
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # 对已启动的复盘服务做端到端冒烟：载入样例 -> 定序核对 -> 补交待校验期间用原记录
-# -> 校验通过后合并收紧 -> 矛盾补交被拦截并保留结论。
+# -> 校验通过后合并收紧 -> 矛盾补交被拦截并保留结论
+# -> 校验与核对交错（不等待、不混用旧快照）-> 两批同时校验（相容都并入 / 互斥只并一批）。
 # 用法：BASE_URL=http://127.0.0.1:8000 bash scripts/e2e_smoke.sh
+# 可选：VERIFY_DELAY_MS=600 启动服务，可加大“校验进行中”窗口，交错断言更稳。
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:8000}"
@@ -103,6 +105,111 @@ CHK_PRESERVE=$(curl -sS -b "$JAR2" "${H2[@]}" -X POST "$BASE_URL/api/check" \
 check "矛盾拦截后保留原结论下界" "-1050" "$(echo "$CHK_PRESERVE" | jq -r '.result.true_diff_range[0]')"
 check "矛盾拦截后保留原结论上界" "-930" "$(echo "$CHK_PRESERVE" | jq -r '.result.true_diff_range[1]')"
 rm -f "$JAR2"
+
+echo "== 9. 核对与校验交错：核对不等待、快照自洽 =="
+# 全新工作区：提交一致补交后，立即连续核对两次；若服务以 VERIFY_DELAY_MS 放大了
+# 校验窗口，则核对可能正好落在校验进行中，此时结果必须是原记录且 pending 状态为
+# verifying（同一快照），不能出现旧范围配 merged 依据。
+JAR3="$(mktemp)"
+LOAD3=$(curl -sS -c "$JAR3" -b "$JAR3" -X POST "$BASE_URL/api/workspace/load" \
+  -H 'Content-Type: application/json' -d '{"sample":"incident"}')
+WID3=$(echo "$LOAD3" | jq -r '.wid')
+H3=(-H "X-Workspace-Id: $WID3" -H 'Content-Type: application/json')
+SUP3=$(curl -sS -b "$JAR3" "${H3[@]}" -X POST "$BASE_URL/api/supplements" -d '{"sample":"supplement_ok"}')
+BID3=$(echo "$SUP3" | jq -r '.batch.id')
+
+# 后台发起校验，同时立刻发起核对；记录核对耗时。
+curl -sS -b "$JAR3" "${H3[@]}" -X POST "$BASE_URL/api/supplements/$BID3/verify" -d '{}' \
+  -o /tmp/e2e_verify3.json &
+VPID=$!
+sleep 0.05   # 让校验先进入 verifying 窗口
+T0=$(date +%s%N)
+CHK_CONC=$(curl -sS -b "$JAR3" "${H3[@]}" -X POST "$BASE_URL/api/check" \
+  -d '{"event_a":"evt-gw-retry-01","event_b":"evt-ds-disconnect-01"}')
+T1=$(date +%s%N)
+wait "$VPID" || true
+ELAPSED_MS=$(( (T1 - T0) / 1000000 ))
+
+# 核对响应内部必须自洽：using 与有效探测集合、批次计数、范围三者同源。
+CONSISTENT=$(echo "$CHK_CONC" | jq -r '
+  (.snapshot.effective_probe_count == (.effective_probe_ids | length)) and
+  (.pending_batches | length) == .snapshot.pending_count and
+  (.verified_batches | length) == .snapshot.verified_count and
+  (if .using == "original" then (.effective_probe_ids == .base_probe_ids) else true end)
+')
+check "交错核对快照自洽" "true" "$CONSISTENT"
+if echo "$CHK_CONC" | jq -e '.using == "original"' >/dev/null; then
+  check "交错核对仍用原记录范围(下界)" "-1050" "$(echo "$CHK_CONC" | jq -r '.result.true_diff_range[0]')"
+  check "交错核对批次状态为 verifying/pending" "true" \
+    "$(echo "$CHK_CONC" | jq -r '[.pending_batches[].status] | all(. == "verifying" or . == "pending")')"
+else
+  # 校验已在核对取快照前完成：则必须是合并结果且无 pending。
+  check "校验先完成时核对用合并记录(下界)" "-1010" "$(echo "$CHK_CONC" | jq -r '.result.true_diff_range[0]')"
+  check "校验先完成时无 pending" "0" "$(echo "$CHK_CONC" | jq -r '.pending_batches | length')"
+fi
+echo "  INFO  交错核对耗时 ${ELAPSED_MS} ms（应远小于校验耗时）"
+check "交错核对未等待校验(<800ms)" "true" "$([ "$ELAPSED_MS" -lt 800 ] && echo true || echo false)"
+
+VER3=$(cat /tmp/e2e_verify3.json)
+check "交错场景校验结果" "verified" "$(echo "$VER3" | jq -r '.batch.status')"
+AFTER3=$(curl -sS -b "$JAR3" "${H3[@]}" -X POST "$BASE_URL/api/check" \
+  -d '{"event_a":"evt-gw-retry-01","event_b":"evt-ds-disconnect-01"}')
+check "校验通过后新核对用合并记录" "merged" "$(echo "$AFTER3" | jq -r '.using')"
+check "校验通过后范围收紧(下界)" "-1010" "$(echo "$AFTER3" | jq -r '.result.true_diff_range[0]')"
+rm -f "$JAR3" /tmp/e2e_verify3.json
+
+echo "== 10. 两批同时校验（相容）：两批都并入 =="
+JAR4="$(mktemp)"
+LOAD4=$(curl -sS -c "$JAR4" -b "$JAR4" -X POST "$BASE_URL/api/workspace/load" \
+  -H 'Content-Type: application/json' -d '{"sample":"incident"}')
+WID4=$(echo "$LOAD4" | jq -r '.wid')
+H4=(-H "X-Workspace-Id: $WID4" -H 'Content-Type: application/json')
+ID_OK=$(curl -sS -b "$JAR4" "${H4[@]}" -X POST "$BASE_URL/api/supplements" -d '{"sample":"supplement_ok"}' | jq -r '.batch.id')
+ID_PEER=$(curl -sS -b "$JAR4" "${H4[@]}" -X POST "$BASE_URL/api/supplements" -d '{"sample":"supplement_peer_ok"}' | jq -r '.batch.id')
+curl -sS -b "$JAR4" "${H4[@]}" -X POST "$BASE_URL/api/supplements/$ID_OK/verify" -d '{}' -o /tmp/e2e_v_ok.json &
+P1=$!
+curl -sS -b "$JAR4" "${H4[@]}" -X POST "$BASE_URL/api/supplements/${ID_PEER}/verify" -d '{}' -o /tmp/e2e_v_peer.json &
+P2=$!
+wait "$P1"; wait "$P2"
+check "相容批次A校验结果" "verified" "$(jq -r '.batch.status' /tmp/e2e_v_ok.json)"
+check "相容批次B校验结果" "verified" "$(jq -r '.batch.status' /tmp/e2e_v_peer.json)"
+CHK4=$(curl -sS -b "$JAR4" "${H4[@]}" -X POST "$BASE_URL/api/check" \
+  -d '{"event_a":"evt-gw-retry-01","event_b":"evt-ds-disconnect-01"}')
+check "相容两批都并入(有效探测数=4)" "4" "$(echo "$CHK4" | jq -r '.effective_probe_ids | length')"
+check "相容两批都并入(verified 批次数=2)" "2" "$(echo "$CHK4" | jq -r '.verified_batches | length')"
+check "相容两批合并后范围(下界)" "-1008" "$(echo "$CHK4" | jq -r '.result.true_diff_range[0]')"
+check "相容两批合并后范围(上界)" "-990" "$(echo "$CHK4" | jq -r '.result.true_diff_range[1]')"
+rm -f "$JAR4" /tmp/e2e_v_ok.json /tmp/e2e_v_peer.json
+
+echo "== 11. 两批同时校验（互斥）：只并入一批并列出冲突探测 =="
+JAR5="$(mktemp)"
+LOAD5=$(curl -sS -c "$JAR5" -b "$JAR5" -X POST "$BASE_URL/api/workspace/load" \
+  -H 'Content-Type: application/json' -d '{"sample":"incident"}')
+WID5=$(echo "$LOAD5" | jq -r '.wid')
+H5=(-H "X-Workspace-Id: $WID5" -H 'Content-Type: application/json')
+ID_OK5=$(curl -sS -b "$JAR5" "${H5[@]}" -X POST "$BASE_URL/api/supplements" -d '{"sample":"supplement_ok"}' | jq -r '.batch.id')
+ID_BAD5=$(curl -sS -b "$JAR5" "${H5[@]}" -X POST "$BASE_URL/api/supplements" -d '{"sample":"supplement_peer_bad"}' | jq -r '.batch.id')
+curl -sS -b "$JAR5" "${H5[@]}" -X POST "$BASE_URL/api/supplements/$ID_OK5/verify" -d '{}' -o /tmp/e2e_v_ok5.json &
+Q1=$!
+curl -sS -b "$JAR5" "${H5[@]}" -X POST "$BASE_URL/api/supplements/$ID_BAD5/verify" -d '{}' -o /tmp/e2e_v_bad5.json &
+Q2=$!
+wait "$Q1"; wait "$Q2"
+S_OK5=$(jq -r '.batch.status' /tmp/e2e_v_ok5.json)
+S_BAD5=$(jq -r '.batch.status' /tmp/e2e_v_bad5.json)
+check "互斥两批恰好一批通过" "true" "$([ "$(printf '%s\n%s' "$S_OK5" "$S_BAD5" | sort -u | tr '\n' ' ')" == "rejected verified " ] && echo true || echo false)"
+# 找被拒批次，检查冲突探测同时含两批探测且标注来源批次
+REJ_FILE=/tmp/e2e_v_ok5.json
+[ "$S_OK5" == "rejected" ] || REJ_FILE=/tmp/e2e_v_bad5.json
+CONFLICT_IDS=$(jq -r '[.batch.verification.conflicts[0].probes[].probe_id] | join(",")' "$REJ_FILE")
+BATCHES=$(jq -r '[.batch.verification.conflicts[0].probes[].batch_id] | unique | length' "$REJ_FILE")
+check "被拒批次冲突含直连探测" "true" "$(echo "$CONFLICT_IDS" | grep -q 'probe-gw-ds-direct-ok' && echo true || echo false)"
+check "被拒批次冲突含互斥探测" "true" "$(echo "$CONFLICT_IDS" | grep -q 'probe-gw-ds-peer-conflict' && echo true || echo false)"
+check "冲突探测来自两个批次" "2" "$BATCHES"
+CHK5=$(curl -sS -b "$JAR5" "${H5[@]}" -X POST "$BASE_URL/api/check" \
+  -d '{"event_a":"evt-gw-retry-01","event_b":"evt-ds-disconnect-01"}')
+check "互斥场景只并入一批(verified=1)" "1" "$(echo "$CHK5" | jq -r '.verified_batches | length')"
+check "互斥场景仍用 merged" "merged" "$(echo "$CHK5" | jq -r '.using')"
+rm -f "$JAR5" /tmp/e2e_v_ok5.json /tmp/e2e_v_bad5.json
 
 echo
 echo "E2E 结果：PASS=$pass FAIL=$fail"

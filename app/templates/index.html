@@ -161,6 +161,7 @@
       <button class="btn btn-secondary" id="submitSupplementBtn">提交补交探测</button>
       <span class="divider-v"></span>
       <button class="btn btn-ghost btn-sm" data-sample="supplement_ok">载入一致补交样例（直连收紧）</button>
+      <button class="btn btn-ghost btn-sm" data-sample="supplement_peer_bad">载入互斥补交样例（两批同时校验只并一批）</button>
       <button class="btn btn-ghost btn-sm" data-sample="supplement_bad">载入矛盾补交样例（应拦截）</button>
       <button class="btn btn-ghost btn-sm" data-sample="supplement_invalid">载入非法样例（空区间）</button>
     </div>
@@ -175,8 +176,8 @@
     </div>
     <div class="table-wrap">
       <table class="data-table history-table" id="historyTable">
-        <thead><tr><th>时间</th><th>事件 A</th><th>事件 B</th><th>结论</th><th>真实差范围 (ms)</th><th>依据</th><th></th></tr></thead>
-        <tbody><tr><td colspan="7" class="empty-cell">暂无核对记录</td></tr></tbody>
+        <thead><tr><th>时间</th><th>事件 A</th><th>事件 B</th><th>结论</th><th>真实差范围 (ms)</th><th>依据</th><th>状态版本</th><th></th></tr></thead>
+        <tbody><tr><td colspan="8" class="empty-cell">暂无核对记录</td></tr></tbody>
       </table>
     </div>
   </section>

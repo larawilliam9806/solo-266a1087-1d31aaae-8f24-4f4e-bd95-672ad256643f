@@ -17,6 +17,10 @@ SAMPLES_DIR = Path(__file__).resolve().parent.parent / "samples"
 SAMPLE_FILES = {
     "incident": ("incident.json", "主样例：网关重试 vs 下游断连（含两跳探测）"),
     "supplement_ok": ("supplement_ok.json", "补交样例：直连探测，校验通过后收紧范围"),
+    "supplement_peer_ok": ("supplement_peer_ok.json",
+                           "补交样例：与 supplement_ok 相容，两批可同时并入"),
+    "supplement_peer_bad": ("supplement_peer_bad.json",
+                            "补交样例：单独可行、与 supplement_ok 合起来矛盾"),
     "supplement_bad": ("supplement_bad.json", "补交样例：与原记录矛盾，校验应拦截"),
     "supplement_invalid": ("supplement_invalid.json", "补交样例：单条探测区间为空"),
 }
@@ -171,6 +175,16 @@ def get_state():
     return jsonify({"wid": ws.id, "workspace": ws.to_view()})
 
 
+@bp.post("/state")
+def refresh_state():
+    """POST 版本：原地刷新工作区（不重建），用于页面重新载入后恢复状态。"""
+    payload = parse_json_body()
+    ws, err = get_workspace_or_404(resolve_wid(payload))
+    if err is not None:
+        return err
+    return jsonify({"wid": ws.id, "workspace": ws.to_view()})
+
+
 @bp.post("/check")
 def check_pair():
     payload = parse_json_body()
@@ -188,24 +202,32 @@ def check_pair():
         return jsonify({"error": "选择的事件不存在"}), 400
 
     by_id = ws.events_by_id()
-    base_result = solver.evaluate_pair(by_id, ws.base_probes, a_id, b_id)
-    effective = ws.effective_probes()
-    result = solver.evaluate_pair(by_id, effective, a_id, b_id)
+    # 核对所需状态（原记录、有效探测、批次状态、using）在单一锁临界区一次性
+    # 抓取为快照；之后在锁外计算，响应中的范围/探测/批次状态对应该同一时点，
+    # 不会把校验前的范围标成合并结果，也不会让核对等待较慢的校验计算。
+    snap = ws.snapshot()
+    base_result = solver.evaluate_pair(by_id, snap["base_probes"], a_id, b_id)
+    result = solver.evaluate_pair(by_id, snap["effective_probes"], a_id, b_id)
 
-    using_merged = any(b.status == "verified" for b in ws.batches)
     response = {
         "wid": ws.id,
         "event_a_id": a_id,
         "event_b_id": b_id,
         "result": result,
         "base_result": base_result,
-        "using": "merged" if using_merged else "original",
-        "effective_probe_ids": [p.id for p in effective],
-        "pending_batches": [{"id": b.id, "filename": b.filename}
-                            for b in ws.pending_batches()],
-        "verified_batches": [{"id": b.id, "filename": b.filename,
-                              "verified_at": b.verified_at}
-                             for b in ws.batches if b.status == "verified"],
+        "using": snap["using"],
+        "effective_probe_ids": snap["effective_probe_ids"],
+        "base_probe_ids": snap["base_probe_ids"],
+        "pending_batches": snap["pending_batches"],
+        "verified_batches": snap["verified_batches"],
+        "snapshot": {
+            "revision": snap["revision"],
+            "captured_at": snap["captured_at"],
+            # 同一快照内：using、范围、有效探测、批次状态彼此一致。
+            "effective_probe_count": len(snap["effective_probes"]),
+            "pending_count": len(snap["pending_batches"]),
+            "verified_count": len(snap["verified_batches"]),
+        },
     }
     # 合并记录若出现矛盾（理论上校验已拦截，此处为防御性兜底），
     # 明确给出保留的原结论。
@@ -256,7 +278,8 @@ def add_supplement():
         "wid": ws.id,
         "batch": batch.to_view(),
         "workspace": ws.to_view(),
-        "notice": "补交探测已提交，状态为待校验；校验完成前核对仍使用原记录。",
+        "notice": "补交探测已提交，状态为待校验；校验完成前核对仍使用原记录"
+                  "（及已校验通过的批次），无需等待校验。",
     })
 
 
@@ -266,13 +289,27 @@ def verify_supplement(batch_id: str):
     ws, err = get_workspace_or_404(resolve_wid(payload))
     if err is not None:
         return err
-    batch = store().verify_batch(ws, batch_id)
+    batch = store().verify_batch(
+        ws, batch_id,
+        compute_hook=current_app.config.get("VERIFY_STARTED_HOOK"),
+    )
     if batch is None:
         return jsonify({"error": "补交批次不存在"}), 404
+    snap = ws.snapshot()
     return jsonify({
         "wid": ws.id,
         "batch": batch.to_view(),
         "workspace": ws.to_view(),
+        # 校验结束后在单一临界区抓快照：后续核对依据与版本号同源。并发时另一批
+        # 可能仍在校验中，快照里会如实反映其状态。
+        "check_basis": {
+            "using": snap["using"],
+            "revision": snap["revision"],
+            "captured_at": snap["captured_at"],
+            "effective_probe_ids": snap["effective_probe_ids"],
+            "pending_batches": snap["pending_batches"],
+            "verified_batches": snap["verified_batches"],
+        },
     })
 
 
@@ -282,6 +319,9 @@ def discard_supplement(batch_id: str):
     ws, err = get_workspace_or_404(resolve_wid(payload))
     if err is not None:
         return err
-    if not store().discard_batch(ws, batch_id):
+    result = store().discard_batch(ws, batch_id)
+    if result == "not_found":
         return jsonify({"error": "补交批次不存在"}), 404
+    if result == "verifying":
+        return jsonify({"error": "该批次正在校验中，完成后才能丢弃"}), 409
     return jsonify({"wid": ws.id, "workspace": ws.to_view()})

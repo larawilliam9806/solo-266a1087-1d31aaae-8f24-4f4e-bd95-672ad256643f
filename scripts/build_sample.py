@@ -21,6 +21,12 @@
 
   supplement_ok：gateway-01 <-> downstream-02 直连紧区间探测，
      校验通过后把 E01/E02 范围收紧到 [-1010, -988]。
+  supplement_peer_ok：再来一条直连探测，单独与主样例一致，且与
+     supplement_ok 相容；两批同时校验时应都并入（范围进一步收紧到
+     [-1005, -995]）。
+  supplement_peer_bad：直连探测声称 [150,170]，单独与主样例一致，
+     但与 supplement_ok 的 [118,140] 互斥；两批同时校验时只并入先完成
+     的一批，另一批被拒绝并列出两批各自的探测。
   supplement_bad：声称 gateway-01/downstream-02 偏差差在 [500,600]，
      与原多跳约束 [60,180] 形成负环，校验应拦截并列出冲突探测。
   supplement_invalid：单条探测自身 L > U（空区间）。
@@ -133,6 +139,47 @@ def main() -> None:
     }
     (out / "supplement_ok.json").write_text(
         json.dumps(supplement_ok, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # 补交相互相容样例：另一条直连探测，偏差真实 130，区间 [120,138]。
+    # 单独与主样例可行；与 supplement_ok 的 [118,140] 交集非空，故两批可同时并入，
+    # 合并后 X ∈ [120,138]，E01/E02 范围收紧到 [-1008, -990]。
+    p4 = probe(
+        "probe-gw-ds-direct-peer", "gateway-01", "downstream-02",
+        t_req_send_true=60_000, d_ab=8, proc_dst=9, d_ba=10,
+        note="第二批复交的直连探测（与第一批相容，可同时并入）",
+    )
+    supplement_peer_ok = {
+        "name": "补交探测样例（相容第二批次）：与直连紧区间探测不矛盾",
+        "description": "单独与主样例一致，且与 supplement_ok 相容；两批同时校验应都并入。",
+        "probes": [p4],
+    }
+    (out / "supplement_peer_ok.json").write_text(
+        json.dumps(supplement_peer_ok, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8")
+
+    # 补交两批互斥样例：声称偏差 [150,170]。
+    # 单独与主样例 [60,180] 有交集（可行）；与 supplement_ok 的 [118,140] 无交集，
+    # 故两批同时校验时只能并入一批，另一批应被拒绝并列出两批的探测。
+    peer_bad = {
+        "id": "probe-gw-ds-peer-conflict",
+        "src_host": "gateway-01",
+        "dst_host": "downstream-02",
+        "t_req_send_src": BASE + 70_000,
+        "t_req_recv_dst": BASE + 70_170,   # U = 170
+        "t_resp_send_dst": BASE + 70_310,
+        "t_resp_recv_src": BASE + 70_160,  # L = 150
+        "note": "单独与主样例一致，但与 probe-gw-ds-direct-ok 的 [118,140] 互斥",
+    }
+    supplement_peer_bad = {
+        "name": "补交探测样例（互斥第二批次）：单独可行、与第一批合起来矛盾",
+        "description": "该探测声称 o_downstream-02 - o_gateway-01 ∈ [150,170] ms；"
+                       "单独与原两跳记录 [60,180] 一致，但与 supplement_ok 的 "
+                       "[118,140] 无交集。两批同时校验时只并入先完成的一批。",
+        "probes": [peer_bad],
+    }
+    (out / "supplement_peer_bad.json").write_text(
+        json.dumps(supplement_peer_bad, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8")
 
     # 补交矛盾样例：手工构造区间 [500,600]，与原约束 X∈[60,180] 冲突。
     bad = {

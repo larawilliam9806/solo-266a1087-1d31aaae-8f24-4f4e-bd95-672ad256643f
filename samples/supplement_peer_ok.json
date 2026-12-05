@@ -1,0 +1,16 @@
+{
+  "name": "补交探测样例（相容第二批次）：与直连紧区间探测不矛盾",
+  "description": "单独与主样例一致，且与 supplement_ok 相容；两批同时校验应都并入。",
+  "probes": [
+    {
+      "id": "probe-gw-ds-direct-peer",
+      "src_host": "gateway-01",
+      "dst_host": "downstream-02",
+      "t_req_send_src": 1730000060120,
+      "t_req_recv_dst": 1730000060258,
+      "t_resp_send_dst": 1730000060267,
+      "t_resp_recv_src": 1730000060147,
+      "note": "第二批复交的直连探测（与第一批相容，可同时并入）"
+    }
+  ]
+}
